@@ -442,6 +442,13 @@ HTML_TEMPLATE = r'''<!DOCTYPE html>
   .cm-table td.loc{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--muted);white-space:nowrap}
   .cm-table td.ct{min-width:0}
   .cm-table td.cc{width:auto}
+  .cm-table td.cs{padding-top:7px}
+  .st-sel{font-size:12px;padding:3px 4px;border:1px solid #d5dbe3;border-radius:6px;background:#fff;
+    color:#374151;max-width:100px;cursor:pointer}
+  .st-sel:focus{outline:none;border-color:#93c5fd}
+  .save-tip{position:fixed;right:24px;bottom:24px;background:#0f172a;color:#e2e8f0;font-size:12.5px;
+    padding:9px 16px;border-radius:9px;opacity:0;transition:.25s;pointer-events:none;z-index:99}
+  .save-tip.err{background:#991b1b}
   .cm-table td.ct .file{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;color:var(--brand);
     word-break:break-all;cursor:pointer}
   .cm-table td.ct .file:hover{text-decoration:underline}
@@ -517,6 +524,7 @@ __WARN__
       <select id="cSev"><option value="">全部严重度</option></select>
       <select id="cCat"><option value="">全部类别</option></select>
       <select id="cPath"><option value="">全部路径</option></select>
+      <select id="cSt"><option value="">全部状态</option></select>
       <select id="cSize">
         <option value="25">每页 25</option>
         <option value="50" selected>每页 50</option>
@@ -537,6 +545,7 @@ __WARN__
             <th style="width:48px" class="no-sort">代码</th>
             <th data-key="path" style="width:380px">文件 : 行<span class="arrow"></span></th>
             <th data-key="content">评论<span class="arrow"></span></th>
+            <th data-key="status" style="width:110px" class="no-sort">状态<span class="arrow"></span></th>
           </tr>
         </thead>
         <tbody id="cbody"></tbody>
@@ -643,6 +652,7 @@ __WARN__
     </div>
   </section>
 </main>
+<div class="save-tip" id="saveTip"></div>
 
 <script id="report-data" type="application/json">__DATA__</script>
 <script>
@@ -728,7 +738,7 @@ __WARN__
   ];
   var SEV_RANK = {critical: 0, high: 1, medium: 2, low: 3};
 
-  var cstate = {q: '', sev: '', cat: '', path: '', pageSize: 50, page: 1,
+  var cstate = {q: '', sev: '', cat: '', path: '', st: '', pageSize: 50, page: 1,
     sortKey: 'id', sortDir: 'asc'};
 
   function topDir(p) {
@@ -784,6 +794,9 @@ __WARN__
     if (cstate.sev) rows = rows.filter(function (r) { return r.severity === cstate.sev; });
     if (cstate.cat) rows = rows.filter(function (r) { return r.category === cstate.cat; });
     if (cstate.path) rows = rows.filter(function (r) { return topDir(r.path) === cstate.path; });
+    if (cstate.st) rows = rows.filter(function (r) {
+      return (cstate.st === '__none__' ? !STATUSES[r.id] : STATUSES[r.id] === cstate.st);
+    });
 
     var k = cstate.sortKey, dir = cstate.sortDir === 'asc' ? 1 : -1;
     return rows.slice().sort(function (a, b) {
@@ -792,12 +805,32 @@ __WARN__
         var rb = SEV_RANK[b.severity] == null ? 9 : SEV_RANK[b.severity];
         return (ra - rb) * dir;
       }
+      if (k === 'status') {
+        var sa = STATUSES[a.id] || '', sb = STATUSES[b.id] || '';
+        return sa < sb ? -dir : sa > sb ? dir : (a.id - b.id);
+      }
       var x = a[k], y = b[k];
       if (k === 'id') return ((x || 0) - (y || 0)) * dir;
       x = String(x == null ? '' : x).toLowerCase();
       y = String(y == null ? '' : y).toLowerCase();
       return x < y ? -dir : x > y ? dir : 0;
     });
+  }
+
+  var STATUS_OPTS = ['待修复', '已修复', '非问题', '无影响'];
+  var STATUSES = D.statuses || {};   // {commentId: statusText}
+
+  function statusOptionsHtml(cur) {
+    var lis = ['<option value="">—</option>'];
+    var all = STATUS_OPTS.concat(Object.keys(STATUSES).reduce(function (acc, k) {
+      var v = STATUSES[k];
+      if (v && STATUS_OPTS.indexOf(v) === -1 && acc.indexOf(v) === -1) acc.push(v);
+      return acc;
+    }, []));
+    all.forEach(function (s) {
+      lis.push('<option value="' + esc(s) + '"' + (s === cur ? ' selected' : '') + '>' + esc(s) + '</option>');
+    });
+    return lis.join('');
   }
 
   function renderComments() {
@@ -814,6 +847,7 @@ __WARN__
         (r.start_line === r.end_line ? r.start_line : r.start_line + '-' + r.end_line);
       var sevName = sevNames[r.severity] || r.severity || '—';
       var catName = catNames[r.category] || r.category || '';
+      var st = STATUSES[r.id] || '';
       return '<tr>' +
         '<td class="num">' + r.id + '</td>' +
         '<td><span class="tag s-' + esc(r.severity || 'low') + '">' + esc(sevName) + '</span></td>' +
@@ -822,6 +856,7 @@ __WARN__
         '<td class="ct"><div class="file" data-path="' + esc(r.path) + '" title="点击只看该文件的评论">' +
           hl(r.path, cstate.q) + (loc ? ':<b>' + loc + '</b>' : '') + '</div></td>' +
         '<td class="cc"><div class="body">' + hl(r.content, cstate.q) + '</div>' + codesHtml(r) + '</td>' +
+        '<td class="cs"><select class="st-sel" data-id="' + r.id + '">' + statusOptionsHtml(st) + '</select></td>' +
         '</tr>';
     }).join('');
 
@@ -932,6 +967,84 @@ __WARN__
       return '<option value="' + esc(k) + '">' + esc(k) + '（' + dirCount[k] + '）</option>';
     }).join('');
 
+  function rebuildStFilter() {
+    var counts = {};
+    COMMENTS.forEach(function (r) {
+      var s = STATUSES[r.id] || '__none__';
+      counts[s] = (counts[s] || 0) + 1;
+    });
+    $('cSt').innerHTML = '<option value="">全部状态</option>' +
+      '<option value="__none__"' + (cstate.st === '__none__' ? ' selected' : '') + '>未标注（' +
+      (counts.__none__ || 0) + '）</option>' +
+      STATUS_OPTS.concat(Object.keys(STATUSES).reduce(function (acc, k) {
+        var v = STATUSES[k];
+        if (v && STATUS_OPTS.indexOf(v) === -1 && acc.indexOf(v) === -1) acc.push(v);
+        return acc;
+      }, [])).map(function (s) {
+        return '<option value="' + esc(s) + '"' + (cstate.st === s ? ' selected' : '') + '>' +
+          esc(s) + '（' + (counts[s] || 0) + '）</option>';
+      }).join('');
+  }
+
+  // 保存状态：本地立即生效 + POST 到服务端持久化
+  function saveStatus(id, val) {
+    if (val) STATUSES[id] = val; else delete STATUSES[id];
+    var sel = document.querySelector('.st-sel[data-id="' + id + '"]');
+    if (sel) sel.value = val;
+    rebuildStFilter();
+    var cCount0 = $('cCount').textContent;
+    if (cstate.st) renderComments();   // 状态筛选激活时重渲染，保持列表准确
+    else $('cCount').textContent = cCount0;
+    var body = {};
+    body[id] = val;
+    fetch('api/status', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)})
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j.ok) showSaveTip('保存失败：' + (j.error || '未知错误'), true);
+      })
+      .catch(function () { showSaveTip('保存失败：无法连接服务（--save 导出的静态页无法保存）', true); });
+  }
+
+  // 页面加载后实时拉取最新状态（不依赖服务启动时嵌入的快照）
+  fetch('api/status')
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      var ch = false;
+      Object.keys(j).forEach(function (k) {
+        if (STATUSES[k] !== j[k]) { ch = true; if (j[k]) STATUSES[k] = j[k]; else delete STATUSES[k]; }
+      });
+      Object.keys(STATUSES).forEach(function (k) {
+        if (!(k in j)) { delete STATUSES[k]; ch = true; }
+      });
+      if (ch) { rebuildStFilter(); renderComments(); }
+    })
+    .catch(function () {});
+
+  var tipTimer = null;
+  function showSaveTip(text, isErr) {
+    var t = $('saveTip');
+    t.textContent = text;
+    t.className = 'save-tip' + (isErr ? ' err' : '');
+    t.style.opacity = 1;
+    clearTimeout(tipTimer);
+    tipTimer = setTimeout(function () { t.style.opacity = 0; }, 1800);
+  }
+
+  $('cbody').addEventListener('change', function (e) {
+    var sel = e.target.closest('.st-sel');
+    if (!sel) return;
+    var id = sel.getAttribute('data-id');
+    saveStatus(id, sel.value);
+    showSaveTip(sel.value ? ('#' + id + ' 已标记为「' + sel.value + '」') : ('#' + id + ' 状态已清除'));
+  });
+
+  $('cSt').addEventListener('change', function (e) {
+    cstate.st = e.target.value; cstate.page = 1; renderComments();
+  });
+
+  rebuildStFilter();
+
   $('sevGrid').addEventListener('click', function (e) {
     var box = e.target.closest('.sev-box');
     if (!box) return;
@@ -974,9 +1087,10 @@ __WARN__
     cstate.page = 1; renderComments();
   });
   $('cReset').addEventListener('click', function () {
-    cstate.q = ''; cstate.sev = ''; cstate.cat = ''; cstate.path = '';
+    cstate.q = ''; cstate.sev = ''; cstate.cat = ''; cstate.path = ''; cstate.st = '';
     cstate.page = 1; cstate.sortKey = 'id'; cstate.sortDir = 'asc';
     $('cq').value = ''; $('cSev').value = ''; $('cCat').value = ''; $('cPath').value = '';
+    $('cSt').value = '';
     $('cSize').value = String(cstate.pageSize);
     renderSevGrid(); renderCatList(); renderComments();
   });
@@ -1347,8 +1461,42 @@ def _lan_ip() -> str:
         return '127.0.0.1'
 
 
+# 评论状态持久化：<输入名>_status.json，键为评论 id，值为状态文本
+STATUS_FILE = None
+STATUSES = {}
+
+
+def status_path(src: Path) -> Path:
+    return src.with_name(src.stem + '_status.json')
+
+
+def load_statuses() -> dict:
+    return dict(STATUSES)
+
+
+def save_statuses(data: dict) -> None:
+    """合并保存：{'123': '待修复', ...}；空值表示删除该键。"""
+    for k, v in data.items():
+        v = (v or '').strip()
+        if v:
+            STATUSES[str(k)] = v
+        else:
+            STATUSES.pop(str(k), None)
+    if STATUS_FILE is not None:
+        STATUS_FILE.write_text(json.dumps(STATUSES, ensure_ascii=False, indent=1),
+                               encoding='utf-8')
+
+
 class _Handler(BaseHTTPRequestHandler):
-    """只为 / 及 /index.html 返回报表，其余 404。"""
+    """GET / 返回报表；GET/POST /api/status 读写评论状态。"""
+
+    def _send_json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self):
         path = self.path.split('?', 1)[0].split('#', 1)[0]
@@ -1359,8 +1507,30 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif path == '/api/status':
+            self._send_json(load_statuses())
         else:
             self.send_error(404, 'Not Found')
+
+    def do_POST(self):
+        if self.path.split('?', 1)[0] != '/api/status':
+            self.send_error(404, 'Not Found')
+            return
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            data = json.loads(self.rfile.read(length).decode('utf-8'))
+        except (ValueError, UnicodeDecodeError):
+            self._send_json({'ok': False, 'error': '请求体不是合法 JSON'}, 400)
+            return
+        if not isinstance(data, dict):
+            self._send_json({'ok': False, 'error': '需要 JSON 对象'}, 400)
+            return
+        try:
+            save_statuses(data)
+        except OSError as exc:
+            self._send_json({'ok': False, 'error': str(exc)}, 500)
+            return
+        self._send_json({'ok': True})
 
     def log_message(self, fmt, *args):
         sys.stderr.write('[http] %s\n' % (fmt % args))
@@ -1411,6 +1581,16 @@ def main(argv=None):
     report, warnings = load_report(text)
     report = normalize(report)
 
+    # 读取已保存的评论状态
+    global STATUS_FILE
+    STATUS_FILE = status_path(p)
+    if STATUS_FILE.is_file():
+        try:
+            STATUSES.update(json.loads(STATUS_FILE.read_text(encoding='utf-8')))
+        except ValueError:
+            print('提示        : 状态文件 %s 解析失败，忽略已保存状态' % STATUS_FILE.name)
+    report['statuses'] = dict(STATUSES)
+
     status = report.get('status') or 'unknown'
     title = args.title or ('代码审查报告 · %s' % status)
 
@@ -1422,6 +1602,7 @@ def main(argv=None):
     print('失败明细    : %d 条' % len(report['details']))
     print('Review 评论 : %d 条（覆盖 %d 个文件），扫描告警 %d 条'
           % (cs['total'], cs['files'], len(report['scan_warnings'])))
+    print('评论状态    : 已标注 %d 条（保存于 %s）' % (len(STATUSES), STATUS_FILE.name))
     if warnings:
         print('容错提示    :')
         for w in warnings:
