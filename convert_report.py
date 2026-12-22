@@ -24,6 +24,8 @@ import json
 import re
 import socket
 import sys
+import urllib.parse
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -277,6 +279,9 @@ HTML_TEMPLATE = r'''<!DOCTYPE html>
   .brand{padding:18px 18px 14px;border-bottom:1px solid #1e293b}
   .brand .t{font-size:15px;font-weight:700;color:#f8fafc;letter-spacing:.3px}
   .brand .s{font-size:11.5px;color:#64748b;margin-top:3px}
+  #reportSel{width:100%;margin-top:10px;padding:6px 8px;font-size:12.5px;border-radius:7px;
+    border:1px solid #334155;background:#1e293b;color:#e2e8f0;cursor:pointer}
+  #reportSel:focus{outline:none;border-color:#93c5fd}
   .nav{padding:10px 0;flex:1}
   .nav .group{padding:12px 18px 6px;font-size:10.5px;color:#64748b;text-transform:uppercase;letter-spacing:.8px}
   .nav a{display:flex;align-items:center;gap:10px;padding:9px 18px;color:#cbd5e1;font-size:13px;
@@ -288,6 +293,12 @@ HTML_TEMPLATE = r'''<!DOCTYPE html>
   .nav a.active .cnt{background:#334155;color:#e2e8f0}
   .side-foot{padding:12px 18px;border-top:1px solid #1e293b;font-size:11.5px;color:#64748b;line-height:1.6}
   .side-foot b{color:#94a3b8;font-weight:600}
+  .side-user{padding:10px 18px;border-top:1px solid #1e293b;display:flex;align-items:center;gap:8px;
+    font-size:12px;color:#94a3b8}
+  .side-user .who{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e2e8f0}
+  .side-user button{border:1px solid #334155;background:#1e293b;color:#cbd5e1;font-size:11.5px;
+    padding:3px 9px;border-radius:6px;cursor:pointer}
+  .side-user button:hover{background:#334155;color:#fff}
   /* ---------- 右侧主区域 ---------- */
   .main{flex:1;min-width:0;padding:24px 28px}
   .page{display:none}
@@ -446,6 +457,11 @@ HTML_TEMPLATE = r'''<!DOCTYPE html>
   .st-sel{font-size:12px;padding:3px 4px;border:1px solid #d5dbe3;border-radius:6px;background:#fff;
     color:#374151;max-width:100px;cursor:pointer}
   .st-sel:focus{outline:none;border-color:#93c5fd}
+  .cm-table td.cr{padding-top:6px}
+  .rk-in{width:100%;min-width:120px;min-height:44px;resize:vertical;font-size:12px;line-height:1.45;
+    padding:5px 7px;border:1px solid #d5dbe3;border-radius:6px;background:#fff;color:#374151;
+    font-family:inherit}
+  .rk-in:focus{outline:none;border-color:#93c5fd;box-shadow:0 0 0 2px rgba(147,197,253,.35)}
   .save-tip{position:fixed;right:24px;bottom:24px;background:#0f172a;color:#e2e8f0;font-size:12.5px;
     padding:9px 16px;border-radius:9px;opacity:0;transition:.25s;pointer-events:none;z-index:99}
   .save-tip.err{background:#991b1b}
@@ -470,6 +486,7 @@ HTML_TEMPLATE = r'''<!DOCTYPE html>
   <div class="brand">
     <div class="t">代码审查报告</div>
     <div class="s" id="brandSub"></div>
+    <select id="reportSel" title="切换报告"></select>
   </div>
   <nav class="nav">
     <div class="group">评审结果</div>
@@ -481,6 +498,7 @@ HTML_TEMPLATE = r'''<!DOCTYPE html>
     <a href="#tools" data-page="tools"><span class="ico">▦</span>工具统计</a>
     <a href="#calls" data-page="calls"><span class="ico">☰</span>调用明细<span class="cnt" id="navCalls"></span></a>
   </nav>
+  <div class="side-user" id="sideUser"></div>
   <div class="side-foot" id="sideFoot"></div>
 </aside>
 
@@ -546,6 +564,7 @@ __WARN__
             <th data-key="path" style="width:380px">文件 : 行<span class="arrow"></span></th>
             <th data-key="content">评论<span class="arrow"></span></th>
             <th data-key="status" style="width:110px" class="no-sort">状态<span class="arrow"></span></th>
+            <th style="width:200px" class="no-sort">备注</th>
           </tr>
         </thead>
         <tbody id="cbody"></tbody>
@@ -660,6 +679,7 @@ __WARN__
   'use strict';
 
   var D = JSON.parse(document.getElementById('report-data').textContent);
+  var REPORT = D.report_name || '';
   var DETAILS = D.details || [];
   var CATS = D.categories || {};
   var S = D.summary || {};
@@ -690,6 +710,16 @@ __WARN__
   }
   window.addEventListener('hashchange', route);
   $('menuBtn').addEventListener('click', function () { document.body.classList.toggle('nav-open'); });
+
+  /* ---------- 报告切换 ---------- */
+  var reportList = D.report_list && D.report_list.length ? D.report_list : [REPORT];
+  $('reportSel').innerHTML = reportList.map(function (n) {
+    return '<option value="' + esc(n) + '"' + (n === REPORT ? ' selected' : '') + '>' + esc(n) + '</option>';
+  }).join('');
+  $('reportSel').addEventListener('change', function (e) {
+    location.href = '?name=' + encodeURIComponent(e.target.value) + location.hash;
+  });
+
   route();
 
   var state = {
@@ -788,6 +818,7 @@ __WARN__
     if (q) {
       rows = rows.filter(function (r) {
         return [r.path, r.content, r.existing_code, r.suggestion_code, r.severity, r.category,
+          STATUSES[r.id] || '', REMARKS[r.id] || '',
           r.start_line, r.end_line, r.start_line + '-' + r.end_line].join('\n').toLowerCase().indexOf(q) !== -1;
       });
     }
@@ -818,7 +849,19 @@ __WARN__
   }
 
   var STATUS_OPTS = ['待修复', '已修复', '非问题', '无影响'];
-  var STATUSES = D.statuses || {};   // {commentId: statusText}
+  // 服务端条目：{id: {status: {value, by}, remark: {value, by}}}
+  function pickMap(entries, kind) {
+    var out = {};
+    Object.keys(entries || {}).forEach(function (k) {
+      var item = entries[k];
+      var f = item && item[kind];
+      var txt = (f && typeof f === 'object') ? (f.value || '') : (f || '');
+      if (txt) out[k] = String(txt);
+    });
+    return out;
+  }
+  var STATUSES = pickMap(D.entries, 'status');   // {commentId: statusText}
+  var REMARKS = pickMap(D.entries, 'remark');    // {commentId: remarkText}
 
   function statusOptionsHtml(cur) {
     var lis = ['<option value="">—</option>'];
@@ -857,6 +900,8 @@ __WARN__
           hl(r.path, cstate.q) + (loc ? ':<b>' + loc + '</b>' : '') + '</div></td>' +
         '<td class="cc"><div class="body">' + hl(r.content, cstate.q) + '</div>' + codesHtml(r) + '</td>' +
         '<td class="cs"><select class="st-sel" data-id="' + r.id + '">' + statusOptionsHtml(st) + '</select></td>' +
+        '<td class="cr"><textarea class="rk-in" data-id="' + r.id + '" placeholder="添加备注…" rows="2">' +
+          esc(REMARKS[r.id] || '') + '</textarea></td>' +
         '</tr>';
     }).join('');
 
@@ -995,28 +1040,45 @@ __WARN__
     var cCount0 = $('cCount').textContent;
     if (cstate.st) renderComments();   // 状态筛选激活时重渲染，保持列表准确
     else $('cCount').textContent = cCount0;
-    var body = {};
-    body[id] = val;
-    fetch('api/status', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(body)})
+    var body = {statuses: {}};
+    body.statuses[id] = val;
+    postStatus(body, '保存状态');
+  }
+
+  // 保存备注
+  function saveRemark(id, val) {
+    val = (val || '').trim();
+    if (val) REMARKS[id] = val; else delete REMARKS[id];
+    var body = {remarks: {}};
+    body.remarks[id] = val;
+    postStatus(body, '保存备注');
+  }
+
+  function postStatus(body, what) {
+    fetch('api/status?name=' + encodeURIComponent(REPORT), {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})
       .then(function (r) { return r.json(); })
       .then(function (j) {
-        if (!j.ok) showSaveTip('保存失败：' + (j.error || '未知错误'), true);
+        if (!j.ok) showSaveTip((what || '保存') + '失败：' + (j.error || '未知错误'), true);
       })
       .catch(function () { showSaveTip('保存失败：无法连接服务（--save 导出的静态页无法保存）', true); });
   }
 
-  // 页面加载后实时拉取最新状态（不依赖服务启动时嵌入的快照）
-  fetch('api/status')
-    .then(function (r) { return r.json(); })
+  // 页面加载后实时拉取最新状态与备注（不依赖服务启动时嵌入的快照）
+  fetch('api/status?name=' + encodeURIComponent(REPORT))
+    .then(function (r) {
+      if (r.status === 401) { location.href = '/login'; return null; }
+      return r.json();
+    })
     .then(function (j) {
+      if (!j) return;
+      var ns = pickMap(j, 'status'), nr = pickMap(j, 'remark');
       var ch = false;
-      Object.keys(j).forEach(function (k) {
-        if (STATUSES[k] !== j[k]) { ch = true; if (j[k]) STATUSES[k] = j[k]; else delete STATUSES[k]; }
-      });
-      Object.keys(STATUSES).forEach(function (k) {
-        if (!(k in j)) { delete STATUSES[k]; ch = true; }
-      });
+      Object.keys(ns).forEach(function (k) { if (STATUSES[k] !== ns[k]) ch = true; });
+      Object.keys(STATUSES).forEach(function (k) { if (!(k in ns)) ch = true; });
+      Object.keys(nr).forEach(function (k) { if (REMARKS[k] !== nr[k]) ch = true; });
+      Object.keys(REMARKS).forEach(function (k) { if (!(k in nr)) ch = true; });
+      STATUSES = ns; REMARKS = nr;
       if (ch) { rebuildStFilter(); renderComments(); }
     })
     .catch(function () {});
@@ -1033,11 +1095,38 @@ __WARN__
 
   $('cbody').addEventListener('change', function (e) {
     var sel = e.target.closest('.st-sel');
-    if (!sel) return;
-    var id = sel.getAttribute('data-id');
-    saveStatus(id, sel.value);
-    showSaveTip(sel.value ? ('#' + id + ' 已标记为「' + sel.value + '」') : ('#' + id + ' 状态已清除'));
+    if (sel) {
+      var id = sel.getAttribute('data-id');
+      saveStatus(id, sel.value);
+      showSaveTip(sel.value ? ('#' + id + ' 已标记为「' + sel.value + '」') : ('#' + id + ' 状态已清除'));
+      return;
+    }
+    var ta = e.target.closest('.rk-in');
+    if (ta) {
+      var rid = ta.getAttribute('data-id');
+      var val = ta.value.trim();
+      if ((REMARKS[rid] || '') === val) return;
+      saveRemark(rid, val);
+      showSaveTip(val ? ('#' + rid + ' 备注已保存') : ('#' + rid + ' 备注已清除'));
+    }
   });
+
+  $('cbody').addEventListener('keydown', function (e) {
+    if (e.target.closest('.rk-in') && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      e.target.blur();
+    }
+  });
+
+  // 当前登录账号 / 退出登录
+  fetch('api/me').then(function (r) { return r.json(); }).then(function (j) {
+    if (!j || !j.user) return;
+    $('sideUser').innerHTML = '<span class="who" title="' + esc(j.user) + '">账号：' + esc(j.user) + '</span>' +
+      '<button id="logoutBtn" title="退出登录">退出</button>';
+    $('logoutBtn').addEventListener('click', function () {
+      fetch('api/logout', {method: 'POST'}).then(function () { location.href = '/login'; });
+    });
+  }).catch(function () {});
 
   $('cSt').addEventListener('change', function (e) {
     cstate.st = e.target.value; cstate.page = 1; renderComments();
@@ -1128,11 +1217,13 @@ __WARN__
   $('cCsv').addEventListener('click', function () {
     var rows = cFiltered();
     var head = ['id', 'severity', 'category', 'path', 'start_line', 'end_line',
-      'content', 'existing_code', 'suggestion_code'];
+      'content', 'existing_code', 'suggestion_code', 'status', 'remark'];
     var lines = [head.join(',')];
     rows.forEach(function (r) {
       lines.push(head.map(function (k) {
-        var v = r[k] == null ? '' : String(r[k]);
+        var v = k === 'status' ? (STATUSES[r.id] || '')
+          : k === 'remark' ? (REMARKS[r.id] || '')
+          : (r[k] == null ? '' : String(r[k]));
         v = v.replace(/"/g, '""');
         return /[",\n\r]/.test(v) ? '"' + v + '"' : v;
       }).join(','));
@@ -1427,6 +1518,76 @@ __WARN__
 '''
 
 
+LOGIN_TEMPLATE = r'''<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · 代码审查报告</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+    background:linear-gradient(135deg,#0f172a 0%,#1e293b 55%,#1d4ed8 100%);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    color:#1f2937;padding:20px}
+  .login-card{width:100%;max-width:380px;background:#fff;border-radius:16px;padding:32px 30px 28px;
+    box-shadow:0 24px 60px rgba(0,0,0,.35)}
+  .logo{width:44px;height:44px;border-radius:12px;background:#2563eb;color:#fff;display:flex;
+    align-items:center;justify-content:center;font-size:20px;font-weight:700;margin-bottom:16px}
+  h1{margin:0 0 4px;font-size:20px}
+  .sub{color:#6b7280;font-size:13px;margin:0 0 22px}
+  label{display:block;font-size:12.5px;color:#4b5563;margin:0 0 6px;font-weight:600}
+  input{width:100%;padding:10px 12px;font-size:14px;border:1px solid #d1d5db;border-radius:9px;
+    outline:none;transition:.15s}
+  input:focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.15)}
+  button{width:100%;margin-top:18px;padding:10px 12px;font-size:14px;font-weight:600;border:none;
+    border-radius:9px;background:#2563eb;color:#fff;cursor:pointer;transition:.15s}
+  button:hover{background:#1d4ed8}
+  button:disabled{opacity:.6;cursor:not-allowed}
+  .err{color:#dc2626;font-size:12.5px;margin-top:10px;min-height:18px}
+  .tip{margin-top:18px;padding-top:14px;border-top:1px solid #e5e7eb;color:#9ca3af;font-size:12px;line-height:1.6}
+</style>
+</head>
+<body>
+<form class="login-card" id="loginForm">
+  <div class="logo">审</div>
+  <h1>代码审查报告</h1>
+  <p class="sub">请登录后查看评审结果与标注状态</p>
+  <label for="user">账号名称</label>
+  <input id="user" name="user" placeholder="例如：张三 / zhangsan" maxlength="32" autocomplete="username" autofocus required>
+  <button type="submit" id="loginBtn">登录</button>
+  <div class="err" id="err"></div>
+  <div class="tip">登录账号会记录在 xxx_status.json 中，用于区分标注人。</div>
+</form>
+<script>
+(function () {
+  var form = document.getElementById('loginForm');
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var user = document.getElementById('user').value.trim();
+    if (!user) return;
+    var btn = document.getElementById('loginBtn');
+    document.getElementById('err').textContent = '';
+    btn.disabled = true;
+    fetch('api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({user: user})})
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j && j.ok) { location.href = '/'; return; }
+        throw new Error((j && j.error) || '登录失败');
+      })
+      .catch(function (err) {
+        document.getElementById('err').textContent = err.message || '登录失败';
+        btn.disabled = false;
+      });
+  });
+})();
+</script>
+</body>
+</html>
+'''
+
+
 # --------------------------------------------------------------------------
 # 四、组装输出 & Web 服务
 # --------------------------------------------------------------------------
@@ -1461,84 +1622,289 @@ def _lan_ip() -> str:
         return '127.0.0.1'
 
 
-# 评论状态持久化：<输入名>_status.json，键为评论 id，值为状态文本
-STATUS_FILE = None
-STATUSES = {}
+# ---------- 多报告管理 ----------
+# 扫描脚本同目录的 *.json（排除 *_status.json），页面可切换；每个报告的状态存于 <名>_status.json
+BASE_DIR = Path(__file__).resolve().parent
+REPORTS = {}          # {报告名: {'html': 页面, 'statuses': {id: 状态}}}
+DEFAULT_REPORT = None
 
 
-def status_path(src: Path) -> Path:
-    return src.with_name(src.stem + '_status.json')
+def status_path(name: str) -> Path:
+    return BASE_DIR / (name + '_status.json')
 
 
-def load_statuses() -> dict:
-    return dict(STATUSES)
-
-
-def save_statuses(data: dict) -> None:
-    """合并保存：{'123': '待修复', ...}；空值表示删除该键。"""
-    for k, v in data.items():
-        v = (v or '').strip()
-        if v:
-            STATUSES[str(k)] = v
+def list_reports() -> list:
+    """脚本目录下所有疑似审查报告的 JSON 文件名（不含 _status.json）。"""
+    out = []
+    for f in sorted(BASE_DIR.glob('*.json')):
+        if f.name.endswith('_status.json'):
+            continue
+        if f.stem in REPORTS or looks_like_report(f):
+            out.append(f.stem)
         else:
-            STATUSES.pop(str(k), None)
-    if STATUS_FILE is not None:
-        STATUS_FILE.write_text(json.dumps(STATUSES, ensure_ascii=False, indent=1),
-                               encoding='utf-8')
+            print('提示        : 跳过非报告 JSON: %s' % f.name)
+    return out
+
+
+def looks_like_report(f: Path) -> bool:
+    """轻量判断是否为审查报告 JSON（含 comments/tool_calls/summary 之一）。"""
+    try:
+        head = f.read_text(encoding='utf-8', errors='replace')[:4096]
+    except OSError:
+        return False
+    return ('"comments"' in head or '"tool_calls"' in head
+            or '"summary"' in head or '"project_summary"' in head)
+
+
+def get_report_html(name: str) -> str:
+    """按需构建（并缓存）指定报告的页面；不存在抛 KeyError。"""
+    html_page = REPORTS.get(name, {}).get('html')
+    if html_page:
+        return html_page
+    f = BASE_DIR / (name + '.json')
+    if not f.is_file():
+        raise KeyError(name)
+    text = f.read_text(encoding='utf-8', errors='replace')
+    report, warns = load_report(text)
+    report = normalize(report)
+    status_data = load_status_file(name)
+    report['entries'] = status_data
+    report['report_name'] = name
+    report['report_list'] = list_reports()
+    title = '代码审查报告 · %s' % (report.get('status') or name)
+    REPORTS[name] = {'html': build_html(report, warns, title),
+                     'status_data': status_data, 'warnings': warns}
+    return REPORTS[name]['html']
+
+
+def _norm_entries(data) -> dict:
+    """统一为合并结构：{id: {'status': {value, by}, 'remark': {value, by}}}。
+    兼容历史格式：{id: 状态}、带 account + statuses/remarks 的格式。"""
+    entries = {}
+
+    def put(cid, kind, txt, by):
+        txt = str(txt or '').strip()
+        if not txt:
+            return
+        entries.setdefault(str(cid), {})[kind] = {
+            'value': txt, 'by': str(by or '').strip()}
+
+    if not isinstance(data, dict):
+        return entries
+
+    if 'statuses' in data or 'remarks' in data or 'account' in data:
+        acc = str(data.get('account') or '').strip()
+        for kind, key in (('status', 'statuses'), ('remark', 'remarks')):
+            src = data.get(key)
+            if not isinstance(src, dict):
+                continue
+            for cid, v in src.items():
+                if isinstance(v, dict):
+                    put(cid, kind, v.get('value'), v.get('by') or acc)
+                else:
+                    put(cid, kind, v, acc)
+        return entries
+
+    for cid, v in data.items():
+        if isinstance(v, dict) and ('status' in v or 'remark' in v):
+            for kind in ('status', 'remark'):
+                item = v.get(kind)
+                if isinstance(item, dict):
+                    put(cid, kind, item.get('value'), item.get('by'))
+                else:
+                    put(cid, kind, item, '')
+        else:
+            put(cid, 'status', v, '')
+    return entries
+
+
+def load_status_file(name: str) -> dict:
+    """读取 <name>_status.json，返回合并结构 {id: {'status': {...}, 'remark': {...}}}。"""
+    p = status_path(name)
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        print('提示        : 状态文件 %s 解析失败，忽略已保存状态' % p.name)
+        return {}
+    return _norm_entries(data)
+
+
+def load_statuses(name: str) -> dict:
+    rep = REPORTS.get(name)
+    if rep and 'status_data' in rep:
+        return {k: dict(v) for k, v in rep['status_data'].items()}
+    return load_status_file(name)
+
+
+def save_statuses(name: str, data: dict, account: str = '') -> None:
+    """合并保存：每个 id 一条记录，包含 status / remark 及各自修改人 by。"""
+    rep = REPORTS.get(name)
+    if rep is None:
+        rep = REPORTS[name] = {'html': None}
+    entries = rep.setdefault('status_data', load_status_file(name))
+
+    def set_field(cid, kind, raw):
+        if isinstance(raw, dict):
+            txt = str(raw.get('value') or '').strip()
+        elif isinstance(raw, str):
+            txt = raw.strip()
+        else:
+            txt = ''
+        cid = str(cid)
+        item = entries.setdefault(cid, {})
+        if txt:
+            item[kind] = {'value': txt, 'by': account}
+        else:
+            item.pop(kind, None)
+        if not item:
+            entries.pop(cid, None)
+
+    if isinstance(data.get('entries'), dict):
+        for cid, fields in data['entries'].items():
+            if isinstance(fields, dict):
+                if 'status' in fields:
+                    set_field(cid, 'status', fields['status'])
+                if 'remark' in fields:
+                    set_field(cid, 'remark', fields['remark'])
+    else:
+        if isinstance(data.get('statuses'), dict):
+            for cid, v in data['statuses'].items():
+                set_field(cid, 'status', v)
+        if isinstance(data.get('remarks'), dict):
+            for cid, v in data['remarks'].items():
+                set_field(cid, 'remark', v)
+        if 'statuses' not in data and 'remarks' not in data:
+            for cid, v in data.items():
+                if isinstance(v, (str, dict)):
+                    set_field(cid, 'status', v)
+
+    status_path(name).write_text(json.dumps(entries, ensure_ascii=False, indent=1),
+                                  encoding='utf-8')
 
 
 class _Handler(BaseHTTPRequestHandler):
-    """GET / 返回报表；GET/POST /api/status 读写评论状态。"""
+    """登录后访问报表；GET/POST /api/status 读写评论状态与备注。"""
 
-    def _send_json(self, obj, code=200):
-        body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+    def _user(self) -> str:
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get('Cookie') or '')
+        except Exception:
+            return ''
+        if 'review_user' not in cookie:
+            return ''
+        return urllib.parse.unquote(cookie['review_user'].value or '').strip()
+
+    def _read_json_body(self):
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            return json.loads(self.rfile.read(length).decode('utf-8'))
+        except (ValueError, UnicodeDecodeError):
+            return None
+
+    def _send_bytes(self, body: bytes, ctype: str, code: int = 200, headers=None):
         self.send_response(code)
-        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_json(self, obj, code=200, headers=None):
+        self._send_bytes(json.dumps(obj, ensure_ascii=False).encode('utf-8'),
+                         'application/json; charset=utf-8', code, headers)
+
     def do_GET(self):
-        path = self.path.split('?', 1)[0].split('#', 1)[0]
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        name = (query.get('name') or [DEFAULT_REPORT])[0]
+        user = self._user()
+        if path in ('/login', '/login.html'):
+            self._send_bytes(LOGIN_TEMPLATE.encode('utf-8'), 'text/html; charset=utf-8')
+            return
         if path in ('/', '/index.html'):
-            body = PAGE_HTML.encode('utf-8')
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/html; charset=utf-8')
-            self.send_header('Content-Length', str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            if not user:
+                self._send_bytes(LOGIN_TEMPLATE.encode('utf-8'), 'text/html; charset=utf-8')
+                return
+            try:
+                self._send_bytes(get_report_html(name).encode('utf-8'),
+                                 'text/html; charset=utf-8')
+            except KeyError:
+                self._send_json({'error': '报告不存在: %s' % name}, 404)
+            return
+        if path.startswith('/api/') and not user:
+            self._send_json({'ok': False, 'error': '未登录'}, 401)
+            return
+        if path == '/api/me':
+            self._send_json({'user': user, 'default': DEFAULT_REPORT})
+        elif path == '/api/reports':
+            self._send_json({'default': DEFAULT_REPORT, 'reports': list_reports()})
+        elif path == '/api/report':
+            try:
+                self._send_bytes(get_report_html(name).encode('utf-8'),
+                                 'text/html; charset=utf-8')
+            except KeyError:
+                self._send_json({'error': '报告不存在: %s' % name}, 404)
         elif path == '/api/status':
-            self._send_json(load_statuses())
+            self._send_json(load_statuses(name))
         else:
             self.send_error(404, 'Not Found')
 
     def do_POST(self):
-        if self.path.split('?', 1)[0] != '/api/status':
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        if path == '/api/login':
+            data = self._read_json_body()
+            user = str(data.get('user') or '').strip() if isinstance(data, dict) else ''
+            if not user:
+                self._send_json({'ok': False, 'error': '请输入账号名称'}, 400)
+                return
+            cookie = 'review_user=%s; Path=/; Max-Age=%d; SameSite=Lax' % (
+                urllib.parse.quote(user), 7 * 24 * 3600)
+            self._send_json({'ok': True, 'user': user}, headers={'Set-Cookie': cookie})
+            return
+        if path == '/api/logout':
+            self._send_json({'ok': True},
+                            headers={'Set-Cookie': 'review_user=; Path=/; Max-Age=0; SameSite=Lax'})
+            return
+        user = self._user()
+        if not user:
+            self._send_json({'ok': False, 'error': '未登录'}, 401)
+            return
+        name = (query.get('name') or [DEFAULT_REPORT])[0]
+        if path != '/api/status':
             self.send_error(404, 'Not Found')
             return
-        try:
-            length = int(self.headers.get('Content-Length') or 0)
-            data = json.loads(self.rfile.read(length).decode('utf-8'))
-        except (ValueError, UnicodeDecodeError):
+        status_data = self._read_json_body()
+        if status_data is None:
             self._send_json({'ok': False, 'error': '请求体不是合法 JSON'}, 400)
             return
-        if not isinstance(data, dict):
+        if not isinstance(status_data, dict):
             self._send_json({'ok': False, 'error': '需要 JSON 对象'}, 400)
             return
+        if 'statuses' not in status_data and 'remarks' not in status_data:
+            status_data = {'statuses': status_data}   # 兼容旧客户端
         try:
-            save_statuses(data)
+            save_statuses(name, status_data, user)
         except OSError as exc:
             self._send_json({'ok': False, 'error': str(exc)}, 500)
             return
-        self._send_json({'ok': True})
+        self._send_json({'ok': True, 'account': user})
 
     def log_message(self, fmt, *args):
         sys.stderr.write('[http] %s\n' % (fmt % args))
 
 
-def serve(report: dict, title: str, host: str, port: int) -> None:
-    global PAGE_HTML
-    PAGE_HTML = build_html(report, [], title)
+def serve(default_name: str, host: str, port: int) -> None:
+    global DEFAULT_REPORT
+    DEFAULT_REPORT = default_name
+    # 启动时构建默认报告，其余按需懒加载
+    get_report_html(default_name)
     try:
         httpd = ThreadingHTTPServer((host, port), _Handler)
     except OSError as exc:
@@ -1560,11 +1926,27 @@ def serve(report: dict, title: str, host: str, port: int) -> None:
         httpd.server_close()
 
 
+def build_standalone(input_path: Path, out_path: Path, title) -> None:
+    """--save 模式：从指定 JSON 导出单文件 HTML。"""
+    text = input_path.read_text(encoding='utf-8', errors='replace')
+    report, warnings = load_report(text)
+    report = normalize(report)
+    report['entries'] = load_status_file(input_path.stem)
+    status = report.get('status') or 'unknown'
+    page_title = title or ('代码审查报告 · %s' % status)
+    if warnings:
+        print('容错提示    :')
+        for w in warnings:
+            print('  - %s' % w)
+    out_path.write_text(build_html(report, warnings, page_title), encoding='utf-8')
+    print('已导出      : %s' % out_path)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description='加载代码审查 JSON 并提供 Web 服务（左侧菜单分主题浏览）')
+        description='加载代码审查 JSON 并提供 Web 服务（左侧菜单分主题浏览，页面可切换报告）')
     ap.add_argument('input', nargs='?', default=str(Path(__file__).with_name('trunk.json')),
-                    help='报告 JSON 路径（默认：脚本同目录的 trunk.json）')
+                    help='默认报告 JSON 路径（默认：脚本同目录的 trunk.json）')
     ap.add_argument('-p', '--port', type=int, default=8080, help='监听端口（默认 8080）')
     ap.add_argument('--host', default='0.0.0.0', help='监听地址（默认 0.0.0.0）')
     ap.add_argument('--save', metavar='FILE', default=None,
@@ -1575,46 +1957,16 @@ def main(argv=None):
     p = Path(args.input)
     if not p.is_file():
         ap.error('输入文件不存在: %s' % p)
-    text = p.read_text(encoding='utf-8', errors='replace')
-    src_name = p.name
-
-    report, warnings = load_report(text)
-    report = normalize(report)
-
-    # 读取已保存的评论状态
-    global STATUS_FILE
-    STATUS_FILE = status_path(p)
-    if STATUS_FILE.is_file():
-        try:
-            STATUSES.update(json.loads(STATUS_FILE.read_text(encoding='utf-8')))
-        except ValueError:
-            print('提示        : 状态文件 %s 解析失败，忽略已保存状态' % STATUS_FILE.name)
-    report['statuses'] = dict(STATUSES)
-
-    status = report.get('status') or 'unknown'
-    title = args.title or ('代码审查报告 · %s' % status)
-
-    tc = report['tool_calls']
-    cs = report['comment_stats']
-    print('源文件      : %s' % src_name)
-    print('状态        : %s' % status)
-    print('工具调用    : %s（失败 %s）' % (tc.get('total', '?'), tc.get('failure', '?')))
-    print('失败明细    : %d 条' % len(report['details']))
-    print('Review 评论 : %d 条（覆盖 %d 个文件），扫描告警 %d 条'
-          % (cs['total'], cs['files'], len(report['scan_warnings'])))
-    print('评论状态    : 已标注 %d 条（保存于 %s）' % (len(STATUSES), STATUS_FILE.name))
-    if warnings:
-        print('容错提示    :')
-        for w in warnings:
-            print('  - %s' % w)
 
     if args.save:
-        Path(args.save).write_text(
-            build_html(report, warnings, title), encoding='utf-8')
-        print('已导出      : %s' % args.save)
+        build_standalone(p, Path(args.save), args.title)
         return
 
-    serve(report, title, args.host, args.port)
+    serve(p.stem, args.host, args.port)
+
+
+if __name__ == '__main__':
+    main()
 
 
 if __name__ == '__main__':
